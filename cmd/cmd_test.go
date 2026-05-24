@@ -2077,6 +2077,41 @@ func TestShowInfoImageGen(t *testing.T) {
 	}
 }
 
+func TestUploadFileNamesPreservesDirectoryModels(t *testing.T) {
+	files := map[string]string{
+		filepath.Join("/models", "lfm2-colbert", "config.json"):                  "sha256:root",
+		filepath.Join("/models", "lfm2-colbert", "model.safetensors"):            "sha256:model",
+		filepath.Join("/models", "lfm2-colbert", "1_Dense", "config.json"):       "sha256:dense-config",
+		filepath.Join("/models", "lfm2-colbert", "1_Dense", "model.safetensors"): "sha256:dense",
+	}
+
+	got := uploadFileNames(files)
+	want := map[string]string{
+		filepath.Join("/models", "lfm2-colbert", "config.json"):                  "config.json",
+		filepath.Join("/models", "lfm2-colbert", "model.safetensors"):            "model.safetensors",
+		filepath.Join("/models", "lfm2-colbert", "1_Dense", "config.json"):       "1_Dense/config.json",
+		filepath.Join("/models", "lfm2-colbert", "1_Dense", "model.safetensors"): "1_Dense/model.safetensors",
+	}
+
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("uploadFileNames mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestUploadFileNamesKeepsStandaloneBasenames(t *testing.T) {
+	files := map[string]string{
+		filepath.Join("/tmp", "one", "model.gguf"): "sha256:one",
+		filepath.Join("/tmp", "two", "model.gguf"): "sha256:two",
+	}
+
+	got := uploadFileNames(files)
+	for f := range files {
+		if got[f] != "model.gguf" {
+			t.Fatalf("uploadFileNames[%q] = %q, want model.gguf", f, got[f])
+		}
+	}
+}
+
 func TestPushProgressMessage(t *testing.T) {
 	tests := []struct {
 		name    string

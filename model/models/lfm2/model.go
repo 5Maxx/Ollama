@@ -11,6 +11,7 @@ import (
 	"github.com/ollama/ollama/fs"
 	"github.com/ollama/ollama/ml"
 	"github.com/ollama/ollama/ml/nn"
+	"github.com/ollama/ollama/ml/nn/pooling"
 	"github.com/ollama/ollama/ml/nn/rope"
 	"github.com/ollama/ollama/model"
 	"github.com/ollama/ollama/model/input"
@@ -98,6 +99,13 @@ type Model struct {
 }
 
 var _ model.MultimodalProcessor = (*Model)(nil)
+
+type embedModel struct {
+	*Model
+	poolingType pooling.Type
+	normalize   bool
+	Dense2      *nn.Linear `gguf:"dense_2"`
+}
 
 type imageGridPos struct {
 	row int
@@ -195,6 +203,24 @@ func (m *Model) Validate() error {
 		}
 	}
 
+	return nil
+}
+
+func (m *embedModel) Validate() error {
+	if m.TokenEmbedding == nil {
+		return errors.New("lfm2: missing token_embd tensor")
+	}
+	if m.OutputNorm == nil {
+		return errors.New("lfm2: missing output_norm tensor")
+	}
+	for i, layer := range m.Layers {
+		if layer.AttentionNorm == nil {
+			return fmt.Errorf("lfm2: missing blk.%d attn_norm tensor", i)
+		}
+		if layer.MLPNorm == nil {
+			return fmt.Errorf("lfm2: missing blk.%d ffn_norm tensor", i)
+		}
+	}
 	return nil
 }
 
@@ -363,6 +389,19 @@ func New(c fs.Config) (model.Model, error) {
 	dConv := max(0, lCache-1)
 	m.Cache = NewHybridCache(m.Shift, m.hiddenSize, dConv)
 	return &m, nil
+}
+
+func newEmbed(c fs.Config) (model.Model, error) {
+	base, err := New(c)
+	if err != nil {
+		return nil, err
+	}
+	m := base.(*Model)
+	return &embedModel{
+		Model:       m,
+		poolingType: pooling.Type(c.Uint("pooling_type")),
+		normalize:   c.Bool("normalize_embeddings", false),
+	}, nil
 }
 
 type Operator interface {
@@ -705,7 +744,7 @@ func (m *Model) PostTokenize(inputs []*input.Input) ([]*input.Input, error) {
 	return result, nil
 }
 
-func (m *Model) Forward(ctx ml.Context, batch input.Batch) (ml.Tensor, error) {
+func (m *Model) forwardHidden(ctx ml.Context, batch input.Batch) (ml.Tensor, error) {
 	positions := ctx.Input().FromInts(batch.Positions, len(batch.Positions))
 
 	hiddenState := m.TokenEmbedding.Forward(ctx, batch.Inputs)
@@ -739,10 +778,36 @@ func (m *Model) Forward(ctx ml.Context, batch input.Batch) (ml.Tensor, error) {
 	}
 
 	hiddenState = m.OutputNorm.Forward(ctx, hiddenState, m.eps)
+	return hiddenState, nil
+}
+
+func (m *Model) Forward(ctx ml.Context, batch input.Batch) (ml.Tensor, error) {
+	hiddenState, err := m.forwardHidden(ctx, batch)
+	if err != nil {
+		return nil, err
+	}
 	return m.Output.Forward(ctx, hiddenState), nil
+}
+
+func (m *embedModel) Forward(ctx ml.Context, batch input.Batch) (ml.Tensor, error) {
+	hiddenState, err := m.Model.forwardHidden(ctx, batch)
+	if err != nil {
+		return nil, err
+	}
+
+	hiddenState = m.poolingType.Forward(ctx, hiddenState)
+	if m.Dense2 != nil {
+		hiddenState = m.Dense2.Forward(ctx, hiddenState)
+	}
+	if m.normalize {
+		hiddenState = hiddenState.L2Norm(ctx, 1e-12)
+	}
+	return hiddenState, nil
 }
 
 func init() {
 	model.Register("lfm2", New)
+	model.Register("lfm2_embed", newEmbed)
 	model.Register("lfm2moe", New)
+	model.Register("lfm2moe_embed", newEmbed)
 }
