@@ -339,29 +339,27 @@ func CreateHandler(cmd *cobra.Command, args []string) error {
 	g.SetLimit(max(runtime.GOMAXPROCS(0)-1, 1))
 
 	files := syncmap.NewSyncMap[string, string]()
+	fileNames := uploadFileNames(req.Files)
 	for f, digest := range req.Files {
 		g.Go(func() error {
 			if _, err := createBlob(cmd, client, f, digest, p); err != nil {
 				return err
 			}
 
-			// TODO: this is incorrect since the file might be in a subdirectory
-			//       instead this should take the path relative to the model directory
-			//       but the current implementation does not allow this
-			files.Store(filepath.Base(f), digest)
+			files.Store(fileNames[f], digest)
 			return nil
 		})
 	}
 
 	adapters := syncmap.NewSyncMap[string, string]()
+	adapterNames := uploadFileNames(req.Adapters)
 	for f, digest := range req.Adapters {
 		g.Go(func() error {
 			if _, err := createBlob(cmd, client, f, digest, p); err != nil {
 				return err
 			}
 
-			// TODO: same here
-			adapters.Store(filepath.Base(f), digest)
+			adapters.Store(adapterNames[f], digest)
 			return nil
 		})
 	}
@@ -407,6 +405,60 @@ func CreateHandler(cmd *cobra.Command, args []string) error {
 	}
 
 	return nil
+}
+
+func uploadFileNames(files map[string]string) map[string]string {
+	names := make(map[string]string, len(files))
+	if len(files) == 0 {
+		return names
+	}
+
+	paths := make([]string, 0, len(files))
+	for f := range files {
+		paths = append(paths, f)
+	}
+	sort.Strings(paths)
+
+	root := commonParentDir(paths)
+	preserveRelative := false
+	for _, f := range paths {
+		if rel, err := filepath.Rel(root, f); err == nil && filepath.ToSlash(rel) == "config.json" {
+			preserveRelative = true
+			break
+		}
+	}
+
+	for _, f := range paths {
+		name := filepath.Base(f)
+		if preserveRelative {
+			if rel, err := filepath.Rel(root, f); err == nil && filepath.IsLocal(rel) && rel != "." {
+				name = filepath.ToSlash(rel)
+			}
+		}
+		names[f] = name
+	}
+
+	return names
+}
+
+func commonParentDir(paths []string) string {
+	root := filepath.Dir(paths[0])
+	for _, p := range paths[1:] {
+		dir := filepath.Dir(p)
+		for {
+			rel, err := filepath.Rel(root, dir)
+			if err == nil && (rel == "." || filepath.IsLocal(rel)) {
+				break
+			}
+
+			next := filepath.Dir(root)
+			if next == root {
+				return root
+			}
+			root = next
+		}
+	}
+	return root
 }
 
 func createBlob(cmd *cobra.Command, client *api.Client, path string, digest string, p *progress.Progress) (string, error) {

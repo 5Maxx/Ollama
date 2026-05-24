@@ -280,6 +280,11 @@ func filesForModel(path string) ([]string, error) {
 		// safetensors files might be unresolved git lfs references; skip if they are
 		// covers model-x-of-y.safetensors, model.fp32-x-of-y.safetensors, model.safetensors
 		files = append(files, st...)
+		if st, _ := glob(filepath.Join(path, "*/*.safetensors"), ""); len(st) > 0 {
+			// SentenceTransformers-style models can include module weights in
+			// subdirectories, e.g. 1_Dense/model.safetensors.
+			files = append(files, st...)
+		}
 	} else if st, _ := glob(filepath.Join(path, "consolidated*.safetensors"), ""); len(st) > 0 {
 		// covers consolidated.safetensors
 		files = append(files, st...)
