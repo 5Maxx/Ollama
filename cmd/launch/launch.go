@@ -288,6 +288,7 @@ Supported integrations:
   codex           Codex
   copilot         Copilot CLI (aliases: copilot-cli)
   droid           Droid
+  goose           Goose
   kimi            Kimi Code CLI
   pi              Pi
   pool            Pool
